@@ -62,7 +62,7 @@ $$\Delta Q = \frac{1}{2}\cdot\frac{T}{2}\cdot\frac{\Delta I_L}{2} = \frac{T\,\De
 
 ## Step 2: Open-Loop Simulation (LTspice)
 
-![Schematic](01_buck_open_loop/images/schematic.png)
+![Schematic](images/schematic.png)
 
 - Switch: voltage-controlled switch (`Ron = 10 mΩ`)
 - Diode: MBR745 Schottky
@@ -77,9 +77,9 @@ $$\Delta Q = \frac{1}{2}\cdot\frac{T}{2}\cdot\frac{\Delta I_L}{2} = \frac{T\,\De
 | Vout (D = 0.417) | 5.00 V | 4.758 V | ⚠️ diode drop |
 | Vout (D = 0.4365, corrected) | 5.00 V | **5.002 V** | ✅ |
 
-![Output voltage](01_buck_open_loop/images/vout.png)
-![Switch node voltage](01_buck_open_loop/images/vsw.png)
-![Inductor current](01_buck_open_loop/images/il.png)
+![Output voltage](images/vout.png)
+![Switch node voltage](images/vsw.png)
+![Inductor current](images/il.png)
 
 ### Why was Vout only 4.758 V? (Diode drop analysis)
 
@@ -105,11 +105,11 @@ With this correction, the simulation gave **Vout = 5.002 V**.
 
 **Practice exercise:** the same design repeated for Vout = 3.3 V (D = 0.275, L = 159.5 µH → 180 µH, C = 22.7 µF → 33 µF, R = 3.3 Ω)
 
-![3.3 V design calculations](01_buck_open_loop/images/hand_calculations1.jpeg)
+![3.3 V design calculations](images/hand_calculations1.jpeg)
 
 **Diode drop derivation**
 
-![Diode drop derivation](01_buck_open_loop/images/hand_calculations2.jpeg)
+![Diode drop derivation](images/hand_calculations2.jpeg)
 
 ---
 
@@ -127,16 +127,16 @@ With this correction, the simulation gave **Vout = 5.002 V**.
 
 ```
 ├── README.md
-└── 01_buck_open_loop/
-    ├── buck_open_loop.asc
-    └── images/
-        ├── schematic.png
-        ├── vout.png
-        ├── vsw.png
-        ├── il.png
-        ├── meas_log.png
-        ├── hand_calculations1.jpeg
-        └── hand_calculations2.jpeg
+├── 01_buck_open_loop/
+│   └── buck_open_loop.asc
+└── images/
+    ├── schematic.png
+    ├── vout.png
+    ├── vsw.png
+    ├── il.png
+    ├── meas_log.png
+    ├── hand_calculations1.jpeg
+    └── hand_calculations2.jpeg
 ```
 
 ## ▶️ How to Run
