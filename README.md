@@ -1,4 +1,4 @@
-# ☀️ Solar MPPT Charge Controller: Simulation Project
+# Solar MPPT Charge Controller: Simulation Project
 
 A step-by-step power electronics + embedded systems project, built entirely in simulation (no hardware).
 The final goal is a **solar MPPT charge controller**: a buck converter controlled by a microcontroller running a Perturb & Observe MPPT algorithm.
@@ -8,7 +8,7 @@ The final goal is a **solar MPPT charge controller**: a buck converter controlle
 
 ---
 
-## 🗺️ Project Roadmap
+## Project Roadmap
 
 | Step | Description | Status |
 |------|-------------|--------|
@@ -101,7 +101,7 @@ With this correction, the simulation gave **Vout = 5.002 V**.
 
 ---
 
-## ✍️ Hand Calculations
+## Hand Calculations
 
 **Practice exercise:** the same design repeated for Vout = 3.3 V (D = 0.275, L = 159.5 µH → 180 µH, C = 22.7 µF → 33 µF, R = 3.3 Ω)
 
@@ -113,7 +113,7 @@ With this correction, the simulation gave **Vout = 5.002 V**.
 
 ---
 
-## 💡 Key Learnings
+## Key Learnings
 
 1. **Ripple formulas are accurate:** the simulated ΔIL and ΔVout matched the hand calculations within about 4%.
 2. **Real components shift the output:** the diode forward drop reduced Vout by 0.24 V, and the ideal formula D = Vout/Vin needs correcting.
@@ -123,7 +123,7 @@ With this correction, the simulation gave **Vout = 5.002 V**.
 
 ---
 
-## 📁 Repository Structure
+## Repository Structure
 
 ```
 ├── README.md
@@ -139,7 +139,7 @@ With this correction, the simulation gave **Vout = 5.002 V**.
     └── hand_calculations2.jpeg
 ```
 
-## ▶️ How to Run
+## How to Run
 
 1. Install [LTspice](https://www.analog.com/en/resources/design-tools-and-calculators/ltspice-simulator.html) (free).
 2. Open `01_buck_open_loop/buck_open_loop.asc`.
