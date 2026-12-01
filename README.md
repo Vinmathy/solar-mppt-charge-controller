@@ -1,22 +1,22 @@
-# Solar MPPT Charge Controller: Simulation Project
+# ☀️ Solar MPPT Charge Controller: Simulation Project
 
 A step-by-step power electronics + embedded systems project, built entirely in simulation (no hardware).
 The final goal is a **solar MPPT charge controller**: a buck converter controlled by a microcontroller running a Perturb & Observe MPPT algorithm.
 
 **Author:** Kathirgamaththamby Vinmathy, EEE undergraduate, University of Jaffna
-**Tools:** LTspice, Proteus, Arduino (C)
+**Tools:** LTspice, Proteus 8 Professional, Arduino (C), Python
 
 ---
 
-## Project Roadmap
+## 🗺️ Project Roadmap
 
 | Step | Description | Status |
 |------|-------------|--------|
 | 1 | Buck converter design calculations | ✅ Done |
 | 2 | Open-loop buck converter simulation (LTspice) | ✅ Done |
 | 3A | Closed-loop analog PI control (LTspice) | ✅ Done |
-| 3B | Digital PI control with Arduino (Proteus) | 🔄 Next |
-| 4 | Solar MPPT (Perturb & Observe) charge controller | ⏳ Planned |
+| 3B | Digital PI control with Arduino (Proteus) | ✅ Done |
+| 4 | Solar MPPT (Perturb & Observe) charge controller | 🔄 Next |
 
 ---
 
@@ -206,7 +206,116 @@ Higher current means higher conduction losses (diode drop and switch Ron), and t
 
 ---
 
-## Hand Calculations
+## Step 3B: Digital PI Control with Arduino (Proteus)
+
+The analog controller from Step 3A (op-amp, sawtooth, comparator) is replaced by C code running on an ATmega328P (Arduino Uno chip), simulated in Proteus 8 Professional.
+
+| Analog (Step 3A) | Digital (Step 3B) |
+|---|---|
+| Op-amp PI | PI equation in C |
+| Sawtooth + comparator | Timer1 hardware PWM (the timer counter is a digital sawtooth) |
+| Vout wired to the op-amp | 10k/10k divider → ADC (PC0/A0) |
+| Continuous time | Sampled every Ts = 100 µs |
+
+![Proteus schematic](images/dpi_schematic.png)
+
+### Circuit
+
+| Part | Component | Note |
+|---|---|---|
+| Microcontroller | ATmega328P, 16 MHz | CKDIV8 unprogrammed |
+| High-side switch | IRF4905 P-MOSFET | Source to +12 V, drain to SW node |
+| Level shifter | 2N2222 NPN | Pulls the gate low to turn Q1 on |
+| Gate pull-up | 100 Ω | Turns Q1 off |
+| Base resistor | 470 Ω | |
+| Diode | 10TQ045 Schottky | |
+| L, C, R_load | 220 µH, 22 µF, 5 Ω | Same as Steps 1–3A |
+| Feedback | 10k/10k divider → PC0 | Vadc = Vout / 2 |
+
+**Why a P-MOSFET and an NPN?** The switch sits between +12 V and the SW node (high side). A P-MOSFET turns on when its gate is pulled below its source, but the Arduino pin only gives 0–5 V. The NPN shifts the level: pin HIGH → NPN on → gate ≈ 0 V → Vgs ≈ −12 V → MOSFET ON. Pin LOW → NPN off → gate pulled to 12 V → Vgs = 0 → MOSFET OFF.
+
+### Discretizing the PI controller
+
+Analog PI in duty-cycle units: $D(t) = K_p\,e(t) + K_i\int e\,dt$
+
+Code cannot integrate continuously, so the integral is approximated by adding rectangles of width Ts each sample (backward Euler):
+
+$$\int e\,dt \approx \sum e[k]\,T_s \;\Rightarrow\; I[k] = I[k-1] + K_i\,T_s\,e[k]$$
+
+$$D[k] = K_p\,e[k] + I[k]$$
+
+**Gain conversion:** the analog controller produced Vc, with D = Vc/5. The digital controller computes D directly, so both gains are divided by 5:
+
+- Kp = 0.22 / 5 = **0.044**
+- Ki = 1000 / 5 = **200 s⁻¹**
+
+### Choosing the sampling time
+
+The LC filter resonates at about 2.3 kHz (period 435 µs), so the controller must sample much faster. Tested on an averaged buck model in Python:
+
+| Ts | Sampling rate | Startup peak | Result |
+|---|---|---|---|
+| 200 µs | 5 kHz | 8.1 V | ❌ Unstable |
+| **100 µs** | **10 kHz** | **5.0 V** | ✅ Stable |
+
+Rule of thumb: sample at least 10× faster than the loop bandwidth.
+
+### Improvements over the analog controller
+
+- **Anti-windup:** the integrator is clamped to 0 … 0.9, so it cannot wind up.
+- **No reference feed-forward:** the analog topology added Vref directly to Vc, which caused startup overshoot. The digital law has no such term; the averaged model predicts no overshoot (5.65 V → 5.0 V).
+- **Duty limit:** D is capped at 0.9, so the switch is never fully on.
+
+### Code structure ([buck_digital_pi.ino](03_buck_digital_pi/buck_digital_pi.ino))
+
+| Peripheral | Setting | Purpose |
+|---|---|---|
+| Timer1 | Fast PWM mode 14, ICR1 = 319, prescaler 1 | 16 MHz / 320 = 50 kHz PWM on OC1A (pin 9 = PB1) |
+| Timer2 | CTC, OCR2A = 199, prescaler 8 | 10 kHz interrupt, runs the control loop |
+| ADC | AVcc reference, prescaler 16 | About 13 µs per conversion (default is 104 µs, too slow) |
+| `loop()` | Serial at 115200 baud | Prints Vout and D every 100 ms without disturbing the control loop |
+
+Inside the Timer2 interrupt, every 100 µs: ramp Vref (5 ms soft-start) → read ADC → error → integrate and clamp → PI output and clamp → write `OCR1A = D × 320`.
+
+### Results
+
+![Oscilloscope](images/dpi_scope.png)
+
+*Yellow: Vout (2.5 V/div). Blue: PB1 PWM from the Arduino (5 V/div). Pink: SW node (5 V/div). 10 µs/div.*
+
+![Virtual terminal](images/dpi_terminal.png)
+
+| Measurement | Value |
+|---|---|
+| Vout (ADC, Serial) | 4.976 – 5.024 V |
+| PWM frequency | 50 kHz (period 20 µs) ✅ |
+| SW node swing | 0 – 12 V ✅ |
+| Duty cycle chosen by controller | ≈ 0.36 |
+
+The Vout readings vary in steps of about 10 mV: that is the ADC resolution, 10 V / 1023 ≈ 9.8 mV per count (with the ×2 divider).
+
+### Why is D only 0.36, not 0.44?
+
+On the scope, the SW node rises together with the PWM signal but **falls on a slope, about 1.2 µs after the PWM goes low**. The MOSFET is turned ON actively (the NPN pulls the gate down hard) but turned OFF passively (the 100 Ω resistor charges the large IRF4905 gate capacitance, about 3400 pF). The switch therefore stays on longer than commanded, and the integral term automatically lowered D to compensate: (0.44 − 0.36) × 20 µs ≈ 1.6 µs, consistent with the delay seen on the scope.
+
+### Lessons from debugging
+
+1. **Missing MOSFET model:** IRF9540N passed the "parts with models" filter, but its SPICE subcircuit file was missing. Replaced with IRF4905.
+2. **Pin numbers:** the Proteus ATmega328P symbol uses **TQFP** pin numbers, not DIP. PB1/OC1A is pin 13 there, not 15. Always connect by pin name.
+3. **MOSFET orientation:** in the P-MOSFET symbol, the body diode's cathode marks the source. If source and drain are swapped, the body diode conducts permanently and Vout sticks near 11 V.
+4. **AVCC not connected:** the ADC read 1023 (exactly 10.000 V), so the controller held D = 0. Connecting AVCC to +5 V fixed it.
+5. **Slow gate turn-off caused oscillation:** with a 470 Ω gate pull-up, turn-off took several µs out of a 20 µs period. The effective duty cycle became much larger than commanded, and Vout oscillated between 3.5 V and 6.2 V. Changing the pull-up to 100 Ω and the base resistor to 470 Ω made the loop stable.
+
+### Limitations and future work
+
+- Use a push-pull (totem-pole) gate driver or a driver IC (TC4420, IR2110) to turn the MOSFET off actively.
+- Repeat the line-step and load-step tests from Step 3A in Proteus.
+- Use fixed-point arithmetic instead of float to shorten the interrupt time.
+- Raise the ADC resolution (oversampling) to reduce the 10 mV output steps.
+
+---
+
+## ✍️ Hand Calculations
 
 **Practice exercise:** the same design repeated for Vout = 3.3 V (D = 0.275, L = 159.5 µH → 180 µH, C = 22.7 µF → 33 µF, R = 3.3 Ω)
 
@@ -218,7 +327,7 @@ Higher current means higher conduction losses (diode drop and switch Ron), and t
 
 ---
 
-## Key Learnings
+## 💡 Key Learnings
 
 1. **Ripple formulas are accurate:** the simulated ΔIL and ΔVout matched the hand calculations within about 4%.
 2. **Real components shift the output:** the diode forward drop reduced Vout by 0.24 V, and the ideal formula D = Vout/Vin needs correcting.
@@ -228,7 +337,7 @@ Higher current means higher conduction losses (diode drop and switch Ron), and t
 
 ---
 
-## Repository Structure
+## 📁 Repository Structure
 
 ```
 ├── README.md
@@ -236,21 +345,27 @@ Higher current means higher conduction losses (diode drop and switch Ron), and t
 │   └── buck_open_loop.asc
 ├── 02_buck_close_loop/
 │   └── buck_close_loop.asc
+├── 03_buck_digital_pi/
+│   ├── buck_digital_pi.ino
+│   ├── buck_digital_pi.ino.hex
+│   └── buck_digital_pi.pdsprj
 └── images/
-    ├── schematic.png
-    ├── vout.png
-    ├── vsw.png
-    ├── il.png
-    ├── meas_log.png
-    ├── hand_calculations1.jpeg
-    ├── hand_calculations2.jpeg
-    ├── cl_schematic.png
-    ├── cl_vout.png
-    └── cl_log.png
+    ├── schematic.png, vout.png, vsw.png, il.png, meas_log.png
+    ├── hand_calculations1.jpeg, hand_calculations2.jpeg
+    ├── cl_schematic.png, cl_vout.png, cl_log.png
+    └── dpi_schematic.png, dpi_scope.png, dpi_terminal.png
 ```
 
-## How to Run
+## ▶️ How to Run
 
 1. Install [LTspice](https://www.analog.com/en/resources/design-tools-and-calculators/ltspice-simulator.html) (free).
 2. Open `01_buck_open_loop/buck_open_loop.asc` (open loop) or `02_buck_close_loop/buck_close_loop.asc` (closed loop).
 3. Click **Run**, then press **Ctrl+L** to see the measured values.
+
+**Proteus (Step 3B):**
+
+1. Open `03_buck_digital_pi/buck_digital_pi.pdsprj` in Proteus 8 Professional.
+2. Double-click the ATmega328P and set **Program File** to `buck_digital_pi.ino.hex`, **Clock Frequency** 16 MHz, **CKDIV8** unprogrammed.
+3. Press **Play**. The virtual terminal shows Vout and D; the oscilloscope shows Vout, PWM and the SW node.
+
+To rebuild the hex: open the `.ino` in the Arduino IDE (board: Arduino Uno) → **Sketch → Export Compiled Binary**.
