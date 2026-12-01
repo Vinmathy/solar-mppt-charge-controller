@@ -14,8 +14,8 @@ The final goal is a **solar MPPT charge controller**: a buck converter controlle
 |------|-------------|--------|
 | 1 | Buck converter design calculations | ✅ Done |
 | 2 | Open-loop buck converter simulation (LTspice) | ✅ Done |
-| 3A | Closed-loop analog PI control (LTspice) | 🔄 Next |
-| 3B | Digital PI control with Arduino (Proteus) | ⏳ Planned |
+| 3A | Closed-loop analog PI control (LTspice) | ✅ Done |
+| 3B | Digital PI control with Arduino (Proteus) | 🔄 Next |
 | 4 | Solar MPPT (Perturb & Observe) charge controller | ⏳ Planned |
 
 ---
@@ -101,6 +101,111 @@ With this correction, the simulation gave **Vout = 5.002 V**.
 
 ---
 
+## Step 3A: Closed-Loop PI Control (LTspice)
+
+A fixed duty cycle cannot handle changes in input voltage, load current or diode drop. Step 3A adds feedback: the output is measured and the duty cycle is adjusted automatically.
+
+![Closed-loop schematic](images/cl_schematic.png)
+
+### How the loop works
+
+```
+Vref ──►(+) PI controller ──► Vc ──► Comparator ◄── Sawtooth (0–5 V, 50 kHz)
+         ▲                              │
+         │                           PWM (D)
+         └──────── Vout ◄──── Buck converter
+```
+
+1. **Error:** e = Vref − Vout
+2. **PI controller (op-amp):** turns the error into a control voltage Vc
+3. **PWM comparator:** the switch is ON while Vc is above the sawtooth, so **D = Vc / 5**. In this circuit, the voltage-controlled switch S1 itself acts as the comparator (control + = Vc, control − = sawtooth).
+
+### PWM: why D = Vc / V_peak
+
+The sawtooth rises linearly from 0 to V_peak in one period T: $v_{saw}(t) = V_{peak}\,t/T$.
+The switch turns OFF when $v_{saw}(t_{on}) = V_c$:
+
+$$\frac{V_{peak}\,t_{on}}{T} = V_c \;\Rightarrow\; D = \frac{t_{on}}{T} = \frac{V_c}{V_{peak}}$$
+
+### PI controller derivation (inverting op-amp)
+
+The non-inverting input is at Vref. Vout enters the inverting input through Rin, and the feedback path is Rf in series with Cf.
+
+- Virtual short: $V_- = V_+ = V_{ref}$
+- Current through Rin: $i = (V_{out} - V_{ref})/R_{in}$
+- The op-amp input draws no current, so the same current flows through $Z_f = R_f + \frac{1}{sC_f}$: $V_{ref} - V_c = i\,Z_f$
+
+$$V_c = V_{ref} + \frac{R_f}{R_{in}}\,e + \frac{1}{s\,R_{in}C_f}\,e$$
+
+| Component | Value | Result |
+|-----------|-------|--------|
+| Rin | 10 kΩ | |
+| Rf | 2.2 kΩ | Kp = Rf/Rin = 0.22 |
+| Cf | 100 nF | Ki = 1/(Rin·Cf) = 1000 s⁻¹ |
+
+The integral term keeps changing Vc until e = 0, so the output settles at exactly Vref even with the diode drop.
+
+### Test conditions
+
+- **Soft-start:** Vref ramps 0 → 5 V over 5 ms
+- **Line step:** Vin 12 V → 10 V at 10 ms
+- **Load step:** 5 Ω → 2.5 Ω (1 A → 2 A) at 15 ms
+- `.tran 0 25m 0 uic` (operating point skipped, all capacitors start at 0 V)
+
+![Closed-loop output voltage](images/cl_vout.png)
+
+### Results
+
+| Test | Peak deviation | Recovery | Final Vout | Vc (D) |
+|------|----------------|----------|------------|--------|
+| Startup | 5.65 V (+13%) | ~7 ms | 5.001 V | 2.184 V (0.437) |
+| Vin 12 → 10 V | 4.19 V (−16%) | ~2 ms | 4.99997 V | 2.603 V (0.521) |
+| Load 1 → 2 A | 3.61 V (−28%) | ~3 ms | 4.99997 V | 2.619 V (0.524) |
+
+**Open-loop vs closed-loop startup:**
+
+| | Open-loop | Closed-loop |
+|---|---|---|
+| Vout | 4.758 V (D set by hand) | 5.000 V (automatic) |
+| Overshoot | 6.4 V | 5.65 V |
+| Inductor current peak | 1.88 A | 1.28 A |
+
+![Measurement log](images/cl_log.png)
+
+### Checking the controller against hand calculations
+
+Using the diode-corrected duty cycle $D = (V_{out} + V_d)/(V_{in} + V_d)$ and $V_c = 5D$:
+
+| Vin | Predicted Vc | Simulated Vc |
+|-----|--------------|--------------|
+| 12 V | 0.4365 × 5 = 2.1825 V | 2.1838 V ✅ |
+| 10 V | 0.5203 × 5 = 2.601 V | 2.604 V ✅ |
+
+The controller found the same duty cycle as the hand calculation, without being told the diode drop.
+
+### Does D depend on load current?
+
+In an ideal buck, D = Vout/Vin and load current does not appear. In the simulation, D rose slightly from 0.5205 (1 A) to 0.5238 (2 A). Back-calculating the diode drop with $V_d = (D\,V_{in} - V_{out})/(1 - D)$:
+
+- 1 A: Vd = 0.428 V
+- 2 A: Vd = 0.500 V
+
+Higher current means higher conduction losses (diode drop and switch Ron), and the controller compensated for them automatically.
+
+### Lessons from debugging
+
+1. **Integrator windup from the DC operating point:** in the first run, Vout stayed at 0 V for 1.3 ms. Before the transient, LTspice solved the DC operating point: the switch's 1 MΩ off-resistance leaked about 60 µV to the output, and the op-amp gain of 100,000 pushed Vc to about −6 V. The integrator needed 1.3 ms to unwind:
+   $V_c(t) = -6 + 1.22 \times 2500\,t + 1.25\times10^6\,t^2 = 0$ at $t \approx 1.3$ ms ✅. Fixed with `uic`.
+2. **Reference feed-forward causes overshoot:** in this op-amp topology, Vref passes directly into Vc. The integrator has to wind down to about −3.9 V to reach the steady-state Vc of 2.18 V, which needs Vout > Vref for a while. A slower soft-start (2 ms → 5 ms) reduced the overshoot from 6.5 V to 5.65 V.
+
+### Limitations and future work
+
+- The 28% dip on a load step is too large for a real supply (typically ±5%). Options: a faster controller (with a stability check), a larger output capacitor, or a Type-III compensator.
+- Add anti-windup and a clamp on Vc.
+- Frequency-domain design: Bode plot of the loop gain, phase margin.
+
+---
+
 ## Hand Calculations
 
 **Practice exercise:** the same design repeated for Vout = 3.3 V (D = 0.275, L = 159.5 µH → 180 µH, C = 22.7 µF → 33 µF, R = 3.3 Ω)
@@ -119,7 +224,7 @@ With this correction, the simulation gave **Vout = 5.002 V**.
 2. **Real components shift the output:** the diode forward drop reduced Vout by 0.24 V, and the ideal formula D = Vout/Vin needs correcting.
 3. **LC resonance at startup:** Vout overshot to about 6.4 V and oscillated at the LC natural frequency, about 2.3 kHz (period about 0.44 ms), which matched the waveform.
 4. **Inrush current:** the inductor current peaked at about 1.88 A during startup (nearly twice the 1 A load current), so a real inductor needs a saturation rating of at least 2 A.
-5. **Why closed-loop control is needed:** a fixed duty cycle cannot handle changes in Vin, load or diode drop. Step 3 adds feedback to fix this.
+5. **Why closed-loop control is needed:** a fixed duty cycle cannot handle changes in Vin, load or diode drop. Step 3A adds feedback to fix this.
 
 ---
 
@@ -129,6 +234,8 @@ With this correction, the simulation gave **Vout = 5.002 V**.
 ├── README.md
 ├── 01_buck_open_loop/
 │   └── buck_open_loop.asc
+├── 02_buck_close_loop/
+│   └── buck_close_loop.asc
 └── images/
     ├── schematic.png
     ├── vout.png
@@ -136,11 +243,14 @@ With this correction, the simulation gave **Vout = 5.002 V**.
     ├── il.png
     ├── meas_log.png
     ├── hand_calculations1.jpeg
-    └── hand_calculations2.jpeg
+    ├── hand_calculations2.jpeg
+    ├── cl_schematic.png
+    ├── cl_vout.png
+    └── cl_log.png
 ```
 
 ## How to Run
 
 1. Install [LTspice](https://www.analog.com/en/resources/design-tools-and-calculators/ltspice-simulator.html) (free).
-2. Open `01_buck_open_loop/buck_open_loop.asc`.
+2. Open `01_buck_open_loop/buck_open_loop.asc` (open loop) or `02_buck_close_loop/buck_close_loop.asc` (closed loop).
 3. Click **Run**, then press **Ctrl+L** to see the measured values.
