@@ -1,7 +1,8 @@
 # Solar MPPT Charge Controller: Simulation Project
 
-A step-by-step power electronics + embedded systems project, built entirely in simulation (no hardware).
-The final goal is a **solar MPPT charge controller**: a buck converter controlled by a microcontroller running a Perturb & Observe MPPT algorithm.
+A step-by-step power electronics + embedded systems project, built entirely in simulation (no hardware): from hand calculations for a buck converter to a **solar MPPT charge controller**, where an ATmega328P (Arduino Uno chip) runs a Perturb & Observe algorithm to hold a solar panel at its maximum power point while charging a 12 V battery.
+
+**Highlights:** buck converter design and derivations · LTspice open- and closed-loop simulation · analog PI controller (op-amp) · digital PI controller in C with timer interrupts · solar panel single-diode model · P&O MPPT with voltage and current sensing · every result checked against hand calculations.
 
 **Author:** Kathirgamaththamby Vinmathy, EEE undergraduate, University of Jaffna
 **Tools:** LTspice, Proteus 8 Professional, Arduino (C), Python
@@ -16,7 +17,8 @@ The final goal is a **solar MPPT charge controller**: a buck converter controlle
 | 2 | Open-loop buck converter simulation (LTspice) | ✅ Done |
 | 3A | Closed-loop analog PI control (LTspice) | ✅ Done |
 | 3B | Digital PI control with Arduino (Proteus) | ✅ Done |
-| 4 | Solar MPPT (Perturb & Observe) charge controller | 🔄 Next |
+| 4A | Solar panel model, I-V and P-V curves (LTspice) | ✅ Done |
+| 4B | Perturb & Observe MPPT charge controller (Arduino + Proteus) | ✅ Done |
 
 ---
 
@@ -315,6 +317,166 @@ On the scope, the SW node rises together with the PWM signal but **falls on a sl
 
 ---
 
+## Step 4A: Solar Panel Model (LTspice)
+
+### Why MPPT?
+
+A solar panel's power depends on the voltage it is held at. Connected directly to a 12 V battery, the panel is forced to about 12 V, far from its best operating point:
+
+![P-V curves](images/pv_curves.png)
+
+| Sunlight (G) | Pmp | Vmp | Power at 12 V (direct to battery) | Lost |
+|---|---|---|---|---|
+| 1 (full sun) | 19.09 W | 17.85 V | 13.90 W | **27%** |
+| 0.5 | 8.72 W | 17.09 V | 6.71 W | **23%** |
+| 0.25 | 3.75 W | 16.11 V | 3.11 W | **17%** |
+
+![PV measurement log](images/pv_log.png)
+
+An MPPT charge controller places a buck converter between the panel and the battery. The converter holds the panel at its maximum power point (MPP) and delivers that power to the battery at 12 V. For a buck converter feeding a fixed battery voltage, $V_{bat} \approx D\,V_{pv}$, so changing D moves the panel along its curve: **higher D → lower panel voltage**.
+
+### Single-diode model derivation
+
+A solar cell is a light-generated current source in parallel with a PN junction, with series and shunt losses:
+
+```
+       ┌──── Rs ──── PV+
+   ↑ Iph   ▽ D   Rsh
+       └─────┴─────┴──── PV−
+```
+
+KCL at the junction node:
+
+$$I = I_{ph} - I_0\left(e^{\frac{V + I R_s}{N V_t}} - 1\right) - \frac{V + I R_s}{R_{sh}}$$
+
+- Short circuit (V = 0): $I \approx I_{ph} = I_{sc}$
+- Open circuit (I = 0): $I_{sc} = I_0\,e^{V_{oc}/(N V_t)} \Rightarrow I_0 = I_{sc}\,e^{-V_{oc}/(N V_t)}$
+
+One diode represents all 36 cells in series, so $N = n \times 36 = 1.3 \times 36 = 46.8$ and $N V_t = 46.8 \times 25.85\text{ mV} = 1.21\text{ V}$.
+
+| Parameter | Value |
+|---|---|
+| Isc | 1.2 A × G |
+| Voc | 21.6 V |
+| N | 46.8 |
+| I₀ | 1.2 / e^(21.6/1.21) = 2.11 × 10⁻⁸ A |
+| Rs | 0.3 Ω |
+| Rsh | 300 Ω |
+
+LTspice: `.model DPV D(Is=2.11e-8 N=46.8)`, `.step param G list 0.25 0.5 1`, `.dc V1 0 22 0.01`.
+
+### Observations
+
+1. **Current scales with sunlight, voltage barely changes.** Halving G halves Isc, but $V_{oc} = N V_t \ln(I_{sc}/I_0)$ depends on the *log* of current: Voc only drops from 21.5 V to 19.6 V for a 4× drop in light.
+2. **Vmp moves:** 17.85 V → 17.09 V → 16.11 V as sunlight falls (and it also drops with temperature, about −0.4 %/°C). A fixed operating voltage cannot follow it, so the MPP must be *tracked*.
+3. **Vmp ≈ 0.82 × Voc** at every sunlight level (17.85/21.54, 17.09/20.63, 16.11/19.64). This is the basis of the simpler "fractional Voc" MPPT method.
+
+---
+
+## Step 4B: Perturb & Observe MPPT (Arduino + Proteus)
+
+The Step 3B hardware is reused: the 12 V supply is replaced by the solar panel model, and the 5 Ω load by a 12.5 V battery. The PI voltage controller is replaced by a hill-climbing algorithm.
+
+![MPPT schematic](images/po_schematic.png)
+
+### The P&O algorithm
+
+Every 20 ms:
+
+1. **Perturb:** change D by ±0.01
+2. **Observe:** measure the new panel power P = Vpv × Ipv
+3. If P increased → keep going in the same direction
+4. If P decreased → reverse direction (the peak was passed)
+
+At the MPP the algorithm cannot stand still: it oscillates around the peak between three neighbouring duty cycles. This is the normal P&O behaviour.
+
+### Design choices (tested on an averaged model in Python first)
+
+| Start D | Step ΔD | Time to reach MPP | Tracking efficiency |
+|---|---|---|---|
+| 0.60 | 0.005 | 340 ms | 96.7% |
+| **0.65** | **0.01** | **80 ms** | **99.7%** |
+
+- **Start D = 0.65:** below about D = 0.6, D × Voc is less than the battery voltage, no current flows and the power is zero everywhere, so the algorithm has no slope to climb.
+- **Settle 10 ms, then average 10 ms:** after each duty change the panel voltage needs time to settle (input capacitor and panel). Measuring too early gives the wrong direction.
+- After a sudden sunlight step from G = 1 to 0.5, the new MPP was found within about 20 ms in the averaged model.
+
+### Circuit
+
+| Part | Component |
+|---|---|
+| Panel model | CSOURCE 1.2 A, DIODE (IS = 2.11E-8, N = 46.8), Rsh 300 Ω, Rs 0.3 Ω |
+| Input capacitor | 100 µF across the panel |
+| Switch and driver | IRF4905, 2N2222, 100 Ω gate pull-up to PV+, 470 Ω base resistor (as Step 3B) |
+| Diode, L, C | 10TQ045, 220 µH, 22 µF |
+| Battery | 12.5 V |
+| Voltage sense | 200k / 10k divider → PC0 (ADC0) |
+| Current sense | 0.33 Ω shunt → 1k / 1 µF RC filter → PC1 (ADC1) |
+| ADC reference | Internal 1.1 V |
+
+**Two grounds:** the converter return (battery −, diode anode, output capacitor) forms a node "CG", connected to the panel negative (GND) only through the shunt. All panel current returns through the shunt, so its voltage is Ipv × 0.33. The RC filter averages the 50 kHz current pulses.
+
+**Why the 1.1 V internal reference instead of an op-amp:** the first design used a 0.1 Ω shunt and an LM358 with gain 21. The LM358 model caused a SPICE convergence failure ("timestep too small" on the op-amp's internal supply node). Using the ATmega's internal 1.1 V reference reads the shunt directly with enough resolution:
+
+| | Op-amp design | Final design |
+|---|---|---|
+| Shunt | 0.1 Ω × gain 21 | 0.33 Ω, no amplifier |
+| ADC counts at 1.07 A | ~460 | ~328 |
+| Vpv divider | 39k / 10k | 200k / 10k (21.6 V → 1.03 V) |
+| Shunt loss | 0.11 W | 0.38 W (2%) |
+
+### Code ([mppt_po.ino](04_mppt_po/mppt_po.ino))
+
+- Timer1: 50 kHz PWM on OC1A (same as Step 3B)
+- `analogReference(INTERNAL)`: 1.1 V ADC reference
+- `loop()`: settle 10 ms → average Vpv and Ipv for 10 ms → P&O decision → new duty → print Vpv, Ipv, P, D
+
+### Results
+
+| | Full sun (I1 = 1.2 A) | Half sun (I1 = 0.6 A) |
+|---|---|---|
+| Model MPP | 17.85 V, 19.09 W | 17.09 V, 8.72 W |
+| Tracked Vpv | **17.5 – 18.2 V** | **16.6 – 17.0 V** |
+| Duty cycle | 0.62 ↔ 0.63 ↔ 0.64 | 0.65 ↔ 0.66 ↔ 0.67 |
+| Measured Ipv (shunt) | ~0.98 A | ~0.43 A |
+| Measured P (converter input) | ~17.5 W | ~7.2 W |
+
+![Full sun](images/po_terminal_g1.png)
+![Half sun](images/po_terminal_g05.png)
+
+- The controller found the MPP and, when sunlight was halved, moved the panel voltage left by about 1 V, as the P-V curves predict.
+- The three-point duty-cycle oscillation is visible in the D column.
+- D rose when sunlight fell: the panel voltage dropped, and the converter needs $D \approx V_{bat}/V_{pv}$.
+
+### Where did 9% of the current go? (Gate driver loss)
+
+At 17.73 V the panel model gives about 1.07 A, but the shunt measured only 0.98 A. The missing current flows through the gate driver: when Q2 is on, current runs from PV+ through the 100 Ω pull-up and Q2 straight to GND, bypassing the shunt.
+
+$$I_{gate} = \frac{V_{pv}}{100\ \Omega} \times D = \frac{17.7}{100} \times 0.63 \approx 0.11\text{ A}$$
+
+$$P_{gate} \approx 17.7 \times 0.11 \approx 2\text{ W} \;(\approx 10\% \text{ of the panel power})$$
+
+The half-sun run confirms it: model current 0.52 A − gate current 0.11 A = 0.41 A ≈ measured 0.43 A. The panel itself was operating at its MPP (16.75 V × 0.52 A ≈ 8.7 W ≈ Pmp).
+
+The strong 100 Ω pull-up fixed the oscillation in Step 3B, but here it costs 10% efficiency. A real design would use a push-pull gate driver or a driver IC, which draws only milliamps.
+
+### Lessons from debugging
+
+1. **SnapEDA parts have no simulation models:** the "solar panel" parts found in Proteus were PCB footprints only, so the panel was built from a current source, diode and resistors.
+2. **A series resistor that is too large hides the panel:** with Rs accidentally set to 10 kΩ, a 16.7 Ω load read 0.03 V. The reading matched the hand calculation exactly (21 V / 10 kΩ × 16.7 Ω).
+3. **Panel model validated in two steps:** open circuit (Voc 21.3 V at 1 A, 17.9 V at the MPP load with 1.2 A), both matching the Python model before building the full circuit.
+4. **Gate pull-up must go to the switch's source:** the label "PVP" was first placed on the gate wire, which would have kept the MOSFET off and shorted the panel through Q2.
+5. **SPICE convergence:** fixed by removing the op-amp, relaxing the simulator tolerances ("settings for better convergence") and avoiding unnecessary diode transit-time parameters in the panel model.
+
+### Limitations and future work
+
+- **Gate drive:** Vgs reaches −21 V at Voc, above the IRF4905's ±20 V rating. Real hardware needs a 15 V zener from gate to source, and a gate driver IC to remove the 2 W pull-up loss.
+- **Battery charging stages:** add constant-voltage (absorption) and float stages, so the controller stops tracking the MPP when the battery is full.
+- **Faster P&O:** variable step size (large steps far from the MPP, small steps near it) to reduce the oscillation.
+- **Partial shading:** with bypass diodes, the P-V curve can have several peaks and P&O can get stuck on a local one.
+
+---
+
 ## Hand Calculations
 
 **Practice exercise:** the same design repeated for Vout = 3.3 V (D = 0.275, L = 159.5 µH → 180 µH, C = 22.7 µF → 33 µF, R = 3.3 Ω)
@@ -349,11 +511,17 @@ On the scope, the SW node rises together with the PWM signal but **falls on a sl
 │   ├── buck_digital_pi.ino
 │   ├── buck_digital_pi.ino.hex
 │   └── buck_digital_pi.pdsprj
+├── 04_mppt_po/
+│   ├── pv_panel.asc
+│   ├── mppt_po.ino
+│   ├── mppt_po.ino.hex
+│   └── mppt_po.pdsprj
 └── images/
     ├── schematic.png, vout.png, vsw.png, il.png, meas_log.png
     ├── hand_calculations1.jpeg, hand_calculations2.jpeg
     ├── cl_schematic.png, cl_vout.png, cl_log.png
-    └── dpi_schematic.png, dpi_scope.png, dpi_terminal.png
+    ├── dpi_schematic.png, dpi_scope.png, dpi_terminal.png
+    └── pv_curves.png, pv_log.png, po_schematic.png, po_terminal_g1.png, po_terminal_g05.png
 ```
 
 ## How to Run
@@ -368,4 +536,6 @@ On the scope, the SW node rises together with the PWM signal but **falls on a sl
 2. Double-click the ATmega328P and set **Program File** to `buck_digital_pi.ino.hex`, **Clock Frequency** 16 MHz, **CKDIV8** unprogrammed.
 3. Press **Play**. The virtual terminal shows Vout and D; the oscilloscope shows Vout, PWM and the SW node.
 
-To rebuild the hex: open the `.ino` in the Arduino IDE (board: Arduino Uno) → **Sketch → Export Compiled Binary**.
+**Proteus (Step 4B):** open `04_mppt_po/mppt_po.pdsprj`, set the ATmega328P **Program File** to `mppt_po.ino.hex` (16 MHz, CKDIV8 unprogrammed) and press **Play**. Change the current source I1 (1.2 A = full sun, 0.6 A = half sun) to test tracking. If SPICE reports "timestep too small", choose **System → Set Simulator Options → Settings for better convergence**.
+
+To rebuild a hex: open the `.ino` in the Arduino IDE (board: Arduino Uno) → **Sketch → Export Compiled Binary**.
